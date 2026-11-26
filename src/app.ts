@@ -19,6 +19,13 @@ import {
 import { registerAvailabilityOpenApi } from './modules/availability/availability.schema';
 import { bookingRouter, tenantBookingRouter } from './modules/booking/booking.routes';
 import { registerBookingOpenApi } from './modules/booking/booking.schema';
+import {
+  bookingPaymentSessionRouter,
+  paymentsRouter,
+  tenantPaymentsRouter,
+} from './modules/payments/payments.routes';
+import { registerPaymentsOpenApi } from './modules/payments/payments.schema';
+import { webhooksRouter } from './modules/payments/webhooks.routes';
 import { publicCatalogRouter, tenantCatalogRouter } from './modules/catalog/catalog.routes';
 import { registerCatalogOpenApi } from './modules/catalog/catalog.schema';
 import { healthRouter, registerHealthOpenApi } from './modules/health/health.routes';
@@ -43,6 +50,7 @@ export function registerAllOpenApi(): void {
   registerCatalogOpenApi();
   registerAvailabilityOpenApi();
   registerBookingOpenApi();
+  registerPaymentsOpenApi();
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -59,9 +67,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   // Mount raw-body webhook parsing BEFORE express.json so Stripe/Razorpay HMAC verification receives exact Buffer bytes.
   app.use('/api/v1/webhooks', express.raw({ type: 'application/json', limit: '1mb' }));
-  if (options.webhooksRouter) {
-    app.use('/api/v1/webhooks', options.webhooksRouter);
-  }
+  app.use('/api/v1/webhooks', options.webhooksRouter ?? webhooksRouter);
 
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ extended: false, limit: '32kb' }));
@@ -81,7 +87,10 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use('/api/v1/tenants', tenantCatalogRouter);
   app.use('/api/v1/tenants', tenantAvailabilityRouter);
   app.use('/api/v1/tenants', tenantBookingRouter);
+  app.use('/api/v1/tenants', tenantPaymentsRouter);
   app.use('/api/v1/bookings', bookingRouter);
+  app.use('/api/v1/bookings', bookingPaymentSessionRouter);
+  app.use('/api/v1/payments', paymentsRouter);
   app.use('/api/v1/platform', platformRouter);
 
   if (options.mountExtraRoutes) {
