@@ -4,11 +4,14 @@ import { connectDb, disconnectDb } from './core/db';
 import { env } from './core/env';
 import { logger } from './core/logger';
 import { closeRateLimitStore, getRateLimitStore } from './core/redis';
+import { attachRealtimeServer, type RealtimeServerHandle } from './modules/realtime/socket.server';
+import { startWorker, type RunningWorker } from './worker';
 
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 22_000;
 
 export interface RunningServer {
   httpServer: http.Server;
+  realtime: RealtimeServerHandle;
   shutdownController: AbortController;
   shutdown: (signal?: string) => Promise<void>;
 }
@@ -19,6 +22,7 @@ export async function startServer(): Promise<RunningServer> {
 
   const app = createApp();
   const httpServer = http.createServer(app);
+  const realtime = attachRealtimeServer(httpServer);
   const shutdownController = new AbortController();
 
   await new Promise<void>((resolve, reject) => {
@@ -28,6 +32,11 @@ export async function startServer(): Promise<RunningServer> {
       resolve();
     });
   });
+
+  const embeddedWorker: RunningWorker | null =
+    env.RUN_EMBEDDED_WORKER && env.NODE_ENV !== 'test'
+      ? startWorker(shutdownController.signal)
+      : null;
 
   logger.info(
     {
@@ -68,7 +77,11 @@ export async function startServer(): Promise<RunningServer> {
 
       await Promise.race([
         (async () => {
-          await closeHttpPromise;
+          await Promise.allSettled([
+            closeHttpPromise,
+            realtime.close(),
+            embeddedWorker ? embeddedWorker.stop() : Promise.resolve(),
+          ]);
           await Promise.allSettled([disconnectDb(), closeRateLimitStore()]);
         })(),
         drainTimeout,
@@ -80,7 +93,7 @@ export async function startServer(): Promise<RunningServer> {
     return shutdownPromise;
   };
 
-  return { httpServer, shutdownController, shutdown };
+  return { httpServer, realtime, shutdownController, shutdown };
 }
 
 if (require.main === module) {

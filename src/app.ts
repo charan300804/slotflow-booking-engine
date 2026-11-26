@@ -36,6 +36,11 @@ import { platformRouter } from './modules/tenants/platform.routes';
 import { publicTenantsRouter, tenantsRouter } from './modules/tenants/tenants.routes';
 import { registerTenantsOpenApi } from './modules/tenants/tenants.schema';
 import { createIdentityTenantPort } from './modules/tenants/tenants.service';
+import {
+  platformAnalyticsRouter,
+  tenantAnalyticsRouter,
+} from './modules/analytics/analytics.routes';
+import { registerAnalyticsOpenApi } from './modules/analytics/analytics.schema';
 
 export interface CreateAppOptions {
   tenantPort?: IdentityTenantPort;
@@ -51,6 +56,7 @@ export function registerAllOpenApi(): void {
   registerAvailabilityOpenApi();
   registerBookingOpenApi();
   registerPaymentsOpenApi();
+  registerAnalyticsOpenApi();
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -88,10 +94,12 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use('/api/v1/tenants', tenantAvailabilityRouter);
   app.use('/api/v1/tenants', tenantBookingRouter);
   app.use('/api/v1/tenants', tenantPaymentsRouter);
+  app.use('/api/v1/tenants', tenantAnalyticsRouter);
   app.use('/api/v1/bookings', bookingRouter);
   app.use('/api/v1/bookings', bookingPaymentSessionRouter);
   app.use('/api/v1/payments', paymentsRouter);
   app.use('/api/v1/platform', platformRouter);
+  app.use('/api/v1/platform', platformAnalyticsRouter);
 
   if (options.mountExtraRoutes) {
     options.mountExtraRoutes(app);
