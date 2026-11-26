@@ -12,6 +12,15 @@ import {
   requestIdMiddleware,
 } from './core/http';
 import { createHttpLogger } from './core/logger';
+import {
+  publicAvailabilityRouter,
+  tenantAvailabilityRouter,
+} from './modules/availability/availability.routes';
+import { registerAvailabilityOpenApi } from './modules/availability/availability.schema';
+import { bookingRouter, tenantBookingRouter } from './modules/booking/booking.routes';
+import { registerBookingOpenApi } from './modules/booking/booking.schema';
+import { publicCatalogRouter, tenantCatalogRouter } from './modules/catalog/catalog.routes';
+import { registerCatalogOpenApi } from './modules/catalog/catalog.schema';
 import { healthRouter, registerHealthOpenApi } from './modules/health/health.routes';
 import { createAuthRouter } from './modules/identity/auth.routes';
 import { type IdentityTenantPort, setIdentityTenantPort } from './modules/identity/identity.ports';
@@ -31,6 +40,9 @@ export function registerAllOpenApi(): void {
   registerHealthOpenApi();
   registerIdentityOpenApi();
   registerTenantsOpenApi();
+  registerCatalogOpenApi();
+  registerAvailabilityOpenApi();
+  registerBookingOpenApi();
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -63,7 +75,13 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use('/api/v1', healthRouter);
   app.use('/api/v1/auth', createAuthRouter({ tenantPort }));
   app.use('/api/v1/t', publicTenantsRouter);
+  app.use('/api/v1/t', publicCatalogRouter);
+  app.use('/api/v1/t', publicAvailabilityRouter);
   app.use('/api/v1/tenants', tenantsRouter);
+  app.use('/api/v1/tenants', tenantCatalogRouter);
+  app.use('/api/v1/tenants', tenantAvailabilityRouter);
+  app.use('/api/v1/tenants', tenantBookingRouter);
+  app.use('/api/v1/bookings', bookingRouter);
   app.use('/api/v1/platform', platformRouter);
 
   if (options.mountExtraRoutes) {
