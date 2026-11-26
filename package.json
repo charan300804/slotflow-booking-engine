@@ -9,8 +9,8 @@
   "scripts": {
     "dev": "node ./node_modules/tsx/dist/cli.mjs watch src/server.ts",
     "build": "node ./node_modules/typescript/bin/tsc -p tsconfig.json",
-    "start": "node dist/server.js",
-    "worker": "node dist/worker.js",
+    "start": "node dist/src/server.js",
+    "worker": "node dist/src/worker.js",
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
     "lint": "node ./node_modules/eslint/bin/eslint.js .",
     "format": "node ./node_modules/prettier/bin/prettier.cjs --write .",

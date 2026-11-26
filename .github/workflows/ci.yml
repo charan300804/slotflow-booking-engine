@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ci:
+    name: Backend & Frontend Quality Gates
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install system dependencies for mongodb-memory-server
+        run: sudo apt-get update && sudo apt-get install -y libcurl4
+
+      - name: Cache mongodb-memory-server binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mongodb-memory-server
+          key: mongoms-${{ runner.os }}-x64-10
+          restore-keys: |
+            mongoms-${{ runner.os }}-
+
+      - name: Install backend dependencies
+        run: npm ci
+
+      - name: Install frontend dependencies
+        run: npm --prefix web ci
+
+      - name: Backend lint
+        run: npm run lint
+
+      - name: Backend typecheck
+        run: npm run typecheck
+
+      - name: Backend format check
+        run: npm run format:check
+
+      - name: OpenAPI schema check
+        run: npm run openapi:check
+
+      - name: Backend build
+        run: npm run build
+
+      - name: Backend test suite
+        run: npm test
+
+      - name: Frontend typecheck
+        run: npm --prefix web run typecheck
+
+      - name: Frontend build
+        run: npm --prefix web run build
+
+  deploy:
+    name: Trigger Render Deploy
+    needs: ci
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && secrets.RENDER_DEPLOY_HOOK_URL != ''
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger Render deploy hook
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL"
