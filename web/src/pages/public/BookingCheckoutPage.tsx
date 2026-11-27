@@ -13,6 +13,10 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
+  RazorpayCheckoutWidget,
+  StripeCheckoutWidget,
+} from '../../components/GatewayCheckout';
+import {
   Alert,
   Badge,
   Button,
@@ -664,7 +668,7 @@ export function BookingCheckoutPage() {
               </div>
 
               {activeBooking.status === 'PENDING_PAYMENT' && paymentSession ? (
-                <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+                <div className="space-y-4 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold">
                       {paymentSession.gateway} Payment Session Ready
@@ -694,6 +698,44 @@ export function BookingCheckoutPage() {
                       </div>
                     ) : null}
                   </div>
+
+                  {!holdExpiredLocally &&
+                  paymentSession.gateway === 'STRIPE' &&
+                  typeof paymentSession.clientPayload?.clientSecret === 'string' &&
+                  paymentSession.clientPayload.clientSecret ? (
+                    <StripeCheckoutWidget
+                      clientSecret={paymentSession.clientPayload.clientSecret}
+                      amountMinor={activeBooking.pricing.totalMinor}
+                      currency={activeBooking.pricing.currency}
+                      onSubmitted={() => {
+                        setLiveStatusNotice('Stripe payment submitted; confirming via webhook...');
+                        void bookingStatusQuery.refetch();
+                      }}
+                    />
+                  ) : null}
+
+                  {!holdExpiredLocally &&
+                  paymentSession.gateway === 'RAZORPAY' &&
+                  paymentSession.gatewayOrderId ? (
+                    <RazorpayCheckoutWidget
+                      keyId={
+                        typeof paymentSession.clientPayload?.keyId === 'string'
+                          ? paymentSession.clientPayload.keyId
+                          : undefined
+                      }
+                      orderId={paymentSession.gatewayOrderId}
+                      amountMinor={activeBooking.pricing.totalMinor}
+                      currency={activeBooking.pricing.currency}
+                      businessName={tenant.name}
+                      description={`${activeBooking.serviceSnapshot.name} · ${activeBooking.bookingCode}`}
+                      customerName={activeBooking.customerSnapshot.fullName}
+                      customerEmail={activeBooking.customerSnapshot.email}
+                      onSubmitted={() => {
+                        setLiveStatusNotice('Razorpay payment submitted; confirming via webhook...');
+                        void bookingStatusQuery.refetch();
+                      }}
+                    />
+                  ) : null}
                 </div>
               ) : null}
 
