@@ -97,6 +97,9 @@ function buildUrl(path: string): string {
     return path;
   }
   const normalized = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api/v1') && normalized.startsWith('/api/v1')) {
+    return `${API_BASE_URL}${normalized.slice('/api/v1'.length)}`;
+  }
   return `${API_BASE_URL}${normalized}`;
 }
 
