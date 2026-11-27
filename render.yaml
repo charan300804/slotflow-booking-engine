@@ -9,14 +9,24 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: '22'
       - key: PORT
         value: 4000
+      - key: APP_INSTANCE_ID
+        value: render-prod-1
       - key: RUN_EMBEDDED_WORKER
         value: 'true'
       - key: TRUST_PROXY
         value: '1'
       - key: MONGODB_MAX_POOL_SIZE
         value: '10'
+      - key: JWT_ACCESS_EXPIRES_IN
+        value: 15m
+      - key: REFRESH_TOKEN_TTL_DAYS
+        value: '7'
+      - key: REFRESH_FAMILY_MAX_DAYS
+        value: '30'
       - key: COOKIE_SECURE
         value: 'true'
       - key: COOKIE_SAME_SITE

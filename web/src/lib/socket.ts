@@ -16,6 +16,18 @@ export interface ConnectSocketOptions {
 let activeSocket: Socket | null = null;
 let activeToken: string | null = null;
 
+export function updateSocketAuthToken(token: string | null): void {
+  activeToken = token;
+  if (!activeSocket) {
+    return;
+  }
+
+  activeSocket.auth = token ? { token } : {};
+  if (token && !activeSocket.connected) {
+    activeSocket.connect();
+  }
+}
+
 export function createSocketClient(options: ConnectSocketOptions = {}): Socket {
   const token = options.token ?? getAccessToken();
   const socketUrl = (import.meta.env.VITE_SOCKET_URL as string | undefined) || undefined;
@@ -28,6 +40,14 @@ export function createSocketClient(options: ConnectSocketOptions = {}): Socket {
     reconnection: true,
     reconnectionAttempts: 10,
     reconnectionDelay: 1000,
+  });
+
+  socket.io.on('reconnect_attempt', () => {
+    const latestToken = options.token ?? getAccessToken();
+    if (latestToken && latestToken !== activeToken) {
+      activeToken = latestToken;
+      socket.auth = { token: latestToken };
+    }
   });
 
   if (options.onReconnect) {
@@ -45,16 +65,13 @@ export function getOrCreateSocket(options: ConnectSocketOptions = {}): Socket | 
     return null;
   }
 
-  if (activeSocket && activeToken === token) {
-    if (!activeSocket.connected) {
+  if (activeSocket) {
+    if (activeToken !== token) {
+      updateSocketAuthToken(token);
+    } else if (!activeSocket.connected) {
       activeSocket.connect();
     }
     return activeSocket;
-  }
-
-  if (activeSocket) {
-    activeSocket.disconnect();
-    activeSocket = null;
   }
 
   activeToken = token;
@@ -75,6 +92,10 @@ export function bindSocketReconnectInvalidation(
   queryClient: QueryClient,
 ): () => void {
   const handleReconnect = () => {
+    const latestToken = getAccessToken();
+    if (latestToken && latestToken !== activeToken) {
+      updateSocketAuthToken(latestToken);
+    }
     void queryClient.invalidateQueries({ queryKey: ['availability'] });
     void queryClient.invalidateQueries({ queryKey: ['bookings'] });
   };

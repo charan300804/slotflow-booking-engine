@@ -4,8 +4,11 @@ import { Layout } from './components/Layout';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider } from './lib/auth-context';
 import { AcceptInvitePage } from './pages/auth/AcceptInvitePage';
+import { AccountSecurityPage } from './pages/auth/AccountSecurityPage';
+import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
 import { LoginPage } from './pages/auth/LoginPage';
 import { RegisterPage } from './pages/auth/RegisterPage';
+import { ResetPasswordPage } from './pages/auth/ResetPasswordPage';
 import { PlatformAdminDashboard } from './pages/dashboards/PlatformAdminDashboard';
 import { ProviderDashboard } from './pages/dashboards/ProviderDashboard';
 import { TenantAdminDashboard } from './pages/dashboards/TenantAdminDashboard';
@@ -38,9 +41,13 @@ export function App() {
               <Route path="/t/:tenantSlug/book" element={<BookingCheckoutPage />} />
               <Route path="/login" element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
+              <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route path="/accept-invite" element={<AcceptInvitePage />} />
+              <Route path="/accept-invitation" element={<AcceptInvitePage />} />
 
               <Route element={<ProtectedRoute />}>
+                <Route path="/account" element={<AccountSecurityPage />} />
                 <Route path="/customer" element={<CustomerDashboardPage />} />
                 <Route path="/admin" element={<TenantAdminDashboard />} />
               </Route>

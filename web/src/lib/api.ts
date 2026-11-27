@@ -69,6 +69,7 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 // In-memory access token ONLY — never persisted in localStorage or sessionStorage.
 let accessToken: string | null = null;
 let refreshPromise: Promise<string | null> | null = null;
+let csrfBootstrapPromise: Promise<string | null> | null = null;
 
 export function getAccessToken(): string | null {
   return accessToken;
@@ -103,13 +104,46 @@ function buildUrl(path: string): string {
   return `${API_BASE_URL}${normalized}`;
 }
 
+export async function ensureCsrfToken(): Promise<string | null> {
+  const existing = getCsrfTokenFromCookie();
+  if (existing) {
+    return existing;
+  }
+
+  if (csrfBootstrapPromise) {
+    return csrfBootstrapPromise;
+  }
+
+  csrfBootstrapPromise = (async () => {
+    try {
+      const response = await fetch(buildUrl('/api/v1/auth/csrf'), {
+        method: 'GET',
+        credentials: 'include',
+      });
+      if (!response.ok) {
+        return getCsrfTokenFromCookie();
+      }
+      const payload = (await response.json().catch(() => null)) as
+        | SuccessEnvelope<{ csrfToken?: string }>
+        | null;
+      return getCsrfTokenFromCookie() ?? payload?.data?.csrfToken ?? null;
+    } catch {
+      return getCsrfTokenFromCookie();
+    } finally {
+      csrfBootstrapPromise = null;
+    }
+  })();
+
+  return csrfBootstrapPromise;
+}
+
 export async function refreshAccessToken(): Promise<string | null> {
   if (refreshPromise) {
     return refreshPromise;
   }
 
   refreshPromise = (async () => {
-    const csrfToken = getCsrfTokenFromCookie();
+    const csrfToken = (await ensureCsrfToken()) ?? getCsrfTokenFromCookie();
     if (!csrfToken) {
       setAccessToken(null);
       return null;
@@ -156,9 +190,9 @@ async function executeRequest<T>(
     headers.set('Authorization', `Bearer ${accessToken}`);
   }
 
-  if (MUTATING_METHODS.has(method)) {
-    const csrfToken = getCsrfTokenFromCookie();
-    if (csrfToken && !headers.has('X-CSRF-Token')) {
+  if (MUTATING_METHODS.has(method) && !headers.has('X-CSRF-Token')) {
+    const csrfToken = getCsrfTokenFromCookie() ?? (await ensureCsrfToken());
+    if (csrfToken) {
       headers.set('X-CSRF-Token', csrfToken);
     }
   }

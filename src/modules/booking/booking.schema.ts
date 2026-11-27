@@ -38,6 +38,7 @@ export const listBookingsQuerySchema = paginationQuerySchema.extend({
   fromUtc: utcIsoDateStringSchema.optional(),
   toUtc: utcIsoDateStringSchema.optional(),
   providerId: objectIdStringSchema.optional(),
+  q: z.string().trim().max(100).optional(),
 });
 
 export type ListBookingsQuery = z.infer<typeof listBookingsQuerySchema>;
@@ -63,6 +64,15 @@ export const cancelBookingBodySchema = z
   .strict();
 
 export type CancelBookingBody = z.infer<typeof cancelBookingBodySchema>;
+
+export const rescheduleBookingBodySchema = z
+  .object({
+    serviceStartUtc: alignedServiceStartSchema,
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+export type RescheduleBookingBody = z.infer<typeof rescheduleBookingBodySchema>;
 
 let openApiRegistered = false;
 
@@ -158,6 +168,31 @@ export function registerBookingOpenApi(): void {
     },
   });
 
+  registry.registerPath({
+    method: 'post',
+    path: '/tenants/{tenantId}/bookings/{bookingId}/reschedule',
+    tags: ['Bookings'],
+    summary: 'Atomically reschedule a booking to a new start time',
+    security: [{ bearerAuth: [] }],
+    request: {
+      params: tenantBookingIdParamsSchema,
+      body: {
+        content: {
+          'application/json': {
+            schema: rescheduleBookingBodySchema,
+          },
+        },
+      },
+    },
+    responses: {
+      ...standardJsonResponse,
+      409: {
+        description:
+          'Slot already claimed, unavailable, reschedule window closed, or invalid state transition',
+      },
+    },
+  });
+
   // Also register header-scoped /bookings routes per API v1 contract
   registry.registerPath({
     method: 'post',
@@ -228,6 +263,31 @@ export function registerBookingOpenApi(): void {
     responses: {
       ...standardJsonResponse,
       409: { description: 'Cancellation window closed or invalid state transition' },
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/bookings/{bookingId}/reschedule',
+    tags: ['Bookings'],
+    summary: 'Atomically reschedule a booking (tenant resolved via header)',
+    security: [{ bearerAuth: [] }],
+    request: {
+      params: bookingIdParamsSchema,
+      body: {
+        content: {
+          'application/json': {
+            schema: rescheduleBookingBodySchema,
+          },
+        },
+      },
+    },
+    responses: {
+      ...standardJsonResponse,
+      409: {
+        description:
+          'Slot already claimed, unavailable, reschedule window closed, or invalid state transition',
+      },
     },
   });
 }

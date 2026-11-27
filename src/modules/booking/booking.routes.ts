@@ -19,24 +19,30 @@ import { ProviderProfileModel } from '../catalog/provider-profile.model';
 import { requireAuth } from '../identity/auth.middleware';
 import { requireTenantRole, resolveTenantFromParamsOrHeader } from '../tenants/tenant.middleware';
 import { executeHoldTransaction } from './booking-hold.engine';
-import { cancelBooking, createSlotClaimReaderPort } from './booking.lifecycle';
+import { cancelBooking, createSlotClaimReaderPort, rescheduleBooking } from './booking.lifecycle';
 import { BookingModel } from './booking.model';
 import {
   type CancelBookingBody,
   type CreateBookingBody,
   type ListBookingsQuery,
+  type RescheduleBookingBody,
   bookingIdParamsSchema,
   cancelBookingBodySchema,
   createBookingBodySchema,
   idempotencyKeySchema,
   listBookingsQuerySchema,
   registerBookingOpenApi,
+  rescheduleBookingBodySchema,
   tenantBookingIdParamsSchema,
   tenantIdParamsSchema,
 } from './booking.schema';
 
 registerBookingOpenApi();
 setSlotClaimReaderPort(createSlotClaimReaderPort());
+
+function escapeRegex(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 function extractValidatedIdempotencyKey(rawHeader: string | undefined): string {
   const parsed = idempotencyKeySchema.safeParse(rawHeader);
@@ -57,6 +63,9 @@ function mountBookingRoutes(router: Router, scopedByTenantParam: boolean): void 
   const cancelPath = scopedByTenantParam
     ? '/:tenantId/bookings/:bookingId/cancel'
     : '/:bookingId/cancel';
+  const reschedulePath = scopedByTenantParam
+    ? '/:tenantId/bookings/:bookingId/reschedule'
+    : '/:bookingId/reschedule';
 
   router.post(
     basePath,
@@ -167,6 +176,17 @@ function mountBookingRoutes(router: Router, scopedByTenantParam: boolean): void 
         filter.serviceStartUtc = trusted(dateFilter);
       }
 
+      if (query.q && query.q.length > 0) {
+        const regex = new RegExp(escapeRegex(query.q), 'i');
+        filter.$or = trusted([
+          { bookingCode: trusted({ $regex: regex }) },
+          { 'customerSnapshot.fullName': trusted({ $regex: regex }) },
+          { 'customerSnapshot.email': trusted({ $regex: regex }) },
+          { 'serviceSnapshot.name': trusted({ $regex: regex }) },
+          { 'providerSnapshot.displayName': trusted({ $regex: regex }) },
+        ]);
+      }
+
       const [items, total] = await Promise.all([
         BookingModel.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit).lean(),
         BookingModel.countDocuments(filter),
@@ -254,6 +274,41 @@ function mountBookingRoutes(router: Router, scopedByTenantParam: boolean): void 
       sendSuccess(res, {
         booking: result.booking,
         refundEligible: result.refundEligible,
+      });
+    }),
+  );
+
+  router.post(
+    reschedulePath,
+    requireAuth,
+    validateRequest({
+      params: scopedByTenantParam ? tenantBookingIdParamsSchema : bookingIdParamsSchema,
+      body: rescheduleBookingBodySchema,
+    }),
+    resolveTenantFromParamsOrHeader,
+    requireTenantRole('CUSTOMER', 'PROVIDER', 'TENANT_ADMIN'),
+    asyncHandler(async (req, res) => {
+      if (!req.tenant || !req.tenantMembership) {
+        throw new UnauthorizedError('AUTH_TOKEN_EXPIRED', 'Authentication required');
+      }
+
+      const bookingId = new Types.ObjectId(String(req.params.bookingId));
+      const body = req.body as RescheduleBookingBody;
+
+      const result = await rescheduleBooking({
+        tenantId: req.tenant._id,
+        bookingId,
+        actorUserId: req.tenantMembership.userId,
+        actorRole: req.tenantMembership.role,
+        serviceStartUtc: new Date(body.serviceStartUtc),
+        reason: body.reason,
+        cancellationWindowMinutes: req.tenant.bookingSettings.cancellationWindowMinutes,
+        tenantName: req.tenant.name,
+        correlationId: getRequestId(req, res),
+      });
+
+      sendSuccess(res, {
+        booking: result.booking,
       });
     }),
   );

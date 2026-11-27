@@ -1,11 +1,14 @@
+import crypto from 'node:crypto';
 import { type ClientSession, Types } from 'mongoose';
-import { runInTransaction, trusted } from '../../core/db';
+import { isDuplicateKeyError, runInTransaction, trusted } from '../../core/db';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../core/errors';
 import { postCommitBus } from '../../core/post-commit-bus';
-import { formatLocalDisplay } from '../../core/time';
+import { discretizeOccupiedSlots, formatLocalDisplay } from '../../core/time';
 import { type AuditActorRole } from '../audit/audit-log.model';
 import { recordAudit } from '../audit/audit.service';
+import { assertWindowBookableInTx } from '../availability/availability.engine';
 import type { SlotClaimReaderPort } from '../availability/availability.ports';
+import { ProviderProfileModel } from '../catalog/provider-profile.model';
 import { enqueueEmail } from '../notifications/notifications.service';
 import { TenantModel } from '../tenants/tenant.model';
 import { type BookingDocument, BookingModel } from './booking.model';
@@ -476,4 +479,320 @@ export async function cancelBooking(
   });
 
   return result;
+}
+
+export interface RescheduleBookingParams {
+  tenantId: Types.ObjectId;
+  bookingId: Types.ObjectId;
+  actorUserId: Types.ObjectId;
+  actorRole: 'CUSTOMER' | 'PROVIDER' | 'TENANT_ADMIN';
+  serviceStartUtc: Date;
+  reason?: string;
+  cancellationWindowMinutes: number;
+  tenantName: string;
+  correlationId?: string;
+}
+
+export interface RescheduleBookingResult {
+  booking: BookingDocument;
+  previousOccupiedSlotsUtc: Date[];
+}
+
+export async function rescheduleBooking(
+  params: RescheduleBookingParams,
+  now?: Date,
+): Promise<RescheduleBookingResult> {
+  let hasRetriedStaleReclamation = false;
+
+  while (true) {
+    const attemptNow = now ?? new Date();
+    let bookingProviderId: Types.ObjectId | null = null;
+    let occupiedSlotsForReclamation: Date[] = [];
+
+    try {
+      const txResult = await runInTransaction(async (session) => {
+        const booking = await BookingModel.findOne({
+          _id: params.bookingId,
+          tenantId: params.tenantId,
+        }).session(session);
+
+        if (!booking) {
+          throw new NotFoundError('RESOURCE_NOT_FOUND', 'Booking not found');
+        }
+
+        if (params.actorRole === 'CUSTOMER') {
+          if (!booking.customerId.equals(params.actorUserId)) {
+            throw new ForbiddenError(
+              'FORBIDDEN',
+              'You do not have permission to reschedule this booking',
+            );
+          }
+        } else if (params.actorRole === 'PROVIDER') {
+          const provider = await ProviderProfileModel.findOne({
+            tenantId: params.tenantId,
+            userId: params.actorUserId,
+          })
+            .select('_id')
+            .session(session)
+            .lean();
+          if (!provider || !booking.providerId.equals(provider._id)) {
+            throw new ForbiddenError(
+              'FORBIDDEN',
+              'You do not have permission to reschedule this booking',
+            );
+          }
+        }
+
+        if (booking.status !== 'PENDING_PAYMENT' && booking.status !== 'CONFIRMED') {
+          throw new ConflictError(
+            'INVALID_STATE_TRANSITION',
+            `Cannot reschedule a booking in status ${booking.status}`,
+          );
+        }
+
+        if (
+          booking.status === 'PENDING_PAYMENT' &&
+          booking.hold.expiresAt.getTime() <= attemptNow.getTime()
+        ) {
+          throw new ConflictError(
+            'HOLD_EXPIRED',
+            'Booking hold has expired and cannot be rescheduled',
+          );
+        }
+
+        if (booking.status === 'CONFIRMED' && params.actorRole === 'CUSTOMER') {
+          const cutoffMs =
+            booking.serviceStartUtc.getTime() - params.cancellationWindowMinutes * 60_000;
+          if (attemptNow.getTime() > cutoffMs) {
+            throw new ConflictError(
+              'CANCELLATION_WINDOW_CLOSED',
+              'The self-service reschedule window for this appointment has passed',
+            );
+          }
+        }
+
+        const discretized = discretizeOccupiedSlots({
+          serviceStartUtc: params.serviceStartUtc,
+          durationMinutes: booking.serviceSnapshot.durationMinutes,
+          beforeBufferMinutes: booking.serviceSnapshot.beforeBufferMinutes,
+          afterBufferMinutes: booking.serviceSnapshot.afterBufferMinutes,
+        });
+
+        bookingProviderId = booking.providerId;
+        occupiedSlotsForReclamation = discretized.occupiedSlotsUtc;
+
+        await assertWindowBookableInTx({
+          tenantId: params.tenantId,
+          providerId: booking.providerId,
+          serviceId: booking.serviceId,
+          serviceStartUtc: params.serviceStartUtc,
+          effectiveStartUtc: discretized.effectiveStartUtc,
+          effectiveEndUtc: discretized.effectiveEndUtc,
+          now: attemptNow,
+          session,
+        });
+
+        await SlotClaimModel.updateMany(
+          { bookingId: booking._id, isActive: true },
+          trusted({
+            $set: {
+              status: 'RELEASED',
+              isActive: false,
+              releasedAt: attemptNow,
+              expiresAt: null,
+            },
+          }),
+          { session },
+        );
+
+        const claimStatus =
+          booking.status === 'CONFIRMED' ? ('CONFIRMED' as const) : ('HELD' as const);
+        const claimExpiresAt = booking.status === 'CONFIRMED' ? null : booking.hold.expiresAt;
+        const newClaimDocs = discretized.segments.map((seg) => ({
+          tenantId: params.tenantId,
+          providerId: booking.providerId,
+          bookingId: booking._id,
+          slotStartUtc: seg.slotStartUtc,
+          segmentType: seg.segmentType,
+          status: claimStatus,
+          isActive: true,
+          expiresAt: claimExpiresAt,
+        }));
+
+        await SlotClaimModel.insertMany(newClaimDocs, { session, ordered: true });
+
+        const previousServiceStartUtc = booking.serviceStartUtc;
+        const previousOccupiedSlotsUtc = booking.occupiedSlotsUtc;
+
+        const updated = await BookingModel.findOneAndUpdate(
+          { _id: booking._id, tenantId: params.tenantId, status: booking.status },
+          trusted({
+            $set: {
+              serviceStartUtc: params.serviceStartUtc,
+              serviceEndUtc: discretized.serviceEndUtc,
+              effectiveStartUtc: discretized.effectiveStartUtc,
+              effectiveEndUtc: discretized.effectiveEndUtc,
+              occupiedSlotsUtc: discretized.occupiedSlotsUtc,
+              ...(booking.status === 'CONFIRMED' ? { reminderSentAt: null } : {}),
+            },
+          }),
+          { session, new: true },
+        );
+
+        if (!updated) {
+          throw new ConflictError(
+            'INVALID_STATE_TRANSITION',
+            'Booking status changed concurrently during reschedule',
+          );
+        }
+
+        const appointmentLocal = formatLocalDisplay(
+          updated.serviceStartUtc,
+          updated.tenantTimezone,
+        ).localStartDisplay;
+        const emailIdempotencyKey = `booking:${updated._id.toString()}:rescheduled:${attemptNow.getTime()}:${crypto.randomBytes(4).toString('hex')}`;
+
+        if (updated.status === 'CONFIRMED') {
+          await enqueueEmail(
+            {
+              tenantId: updated.tenantId,
+              bookingId: updated._id,
+              userId: updated.customerId,
+              idempotencyKey: emailIdempotencyKey,
+              toEmail: updated.customerSnapshot.email,
+              templateKey: 'BOOKING_CONFIRMED',
+              subject: `[${params.tenantName}] Booking rescheduled (${updated.bookingCode})`,
+              templatePayload: {
+                customerName: updated.customerSnapshot.fullName,
+                tenantName: params.tenantName,
+                bookingCode: updated.bookingCode,
+                serviceName: updated.serviceSnapshot.name,
+                providerName: updated.providerSnapshot.displayName,
+                appointmentLocal,
+                amountFormatted: formatMinorAmount(
+                  updated.pricing.totalMinor,
+                  updated.pricing.currency,
+                ),
+                ...(updated.notes ? { notes: updated.notes } : {}),
+              },
+            },
+            session,
+          );
+        } else {
+          const holdExpiresLocal = formatLocalDisplay(
+            updated.hold.expiresAt,
+            updated.tenantTimezone,
+          ).localStartDisplay;
+          await enqueueEmail(
+            {
+              tenantId: updated.tenantId,
+              bookingId: updated._id,
+              userId: updated.customerId,
+              idempotencyKey: emailIdempotencyKey,
+              toEmail: updated.customerSnapshot.email,
+              templateKey: 'BOOKING_HOLD_CREATED',
+              subject: `[${params.tenantName}] Booking hold rescheduled (${updated.bookingCode})`,
+              templatePayload: {
+                customerName: updated.customerSnapshot.fullName,
+                tenantName: params.tenantName,
+                bookingCode: updated.bookingCode,
+                serviceName: updated.serviceSnapshot.name,
+                providerName: updated.providerSnapshot.displayName,
+                appointmentLocal,
+                holdExpiresLocal,
+                amountFormatted: formatMinorAmount(
+                  updated.pricing.totalMinor,
+                  updated.pricing.currency,
+                ),
+              },
+            },
+            session,
+          );
+        }
+
+        await recordAudit(
+          {
+            tenantId: updated.tenantId,
+            actorUserId: params.actorUserId,
+            actorRole: params.actorRole,
+            action: 'BOOKING_RESCHEDULED',
+            resourceType: 'Booking',
+            resourceId: updated._id.toString(),
+            correlationId: params.correlationId,
+            metadata: {
+              bookingCode: updated.bookingCode,
+              previousServiceStartUtc: previousServiceStartUtc.toISOString(),
+              newServiceStartUtc: updated.serviceStartUtc.toISOString(),
+              ...(params.reason ? { reason: params.reason } : {}),
+            },
+          },
+          session,
+        );
+
+        return {
+          booking: updated,
+          previousOccupiedSlotsUtc,
+        };
+      });
+
+      postCommitBus.publish('slot:released', {
+        tenantId: txResult.booking.tenantId.toString(),
+        providerId: txResult.booking.providerId.toString(),
+        slotStartUtc: txResult.previousOccupiedSlotsUtc.map((d) => d.toISOString()),
+      });
+
+      postCommitBus.publish('slot:held', {
+        tenantId: txResult.booking.tenantId.toString(),
+        providerId: txResult.booking.providerId.toString(),
+        slotStartUtc: txResult.booking.occupiedSlotsUtc.map((d) => d.toISOString()),
+        expiresAt: txResult.booking.hold.expiresAt.toISOString(),
+      });
+
+      return txResult;
+    } catch (err) {
+      if (!isDuplicateKeyError(err)) {
+        throw err;
+      }
+
+      const conflictingClaims =
+        bookingProviderId && occupiedSlotsForReclamation.length > 0
+          ? await SlotClaimModel.find({
+              tenantId: params.tenantId,
+              providerId: bookingProviderId,
+              isActive: true,
+              slotStartUtc: trusted({ $in: occupiedSlotsForReclamation }),
+              bookingId: trusted({ $ne: params.bookingId }),
+            })
+              .select('bookingId status expiresAt')
+              .lean()
+          : [];
+
+      const hasActiveOrConfirmedConflict = conflictingClaims.some(
+        (claim) =>
+          claim.status === 'CONFIRMED' ||
+          !claim.expiresAt ||
+          claim.expiresAt.getTime() > attemptNow.getTime(),
+      );
+
+      if (
+        hasActiveOrConfirmedConflict ||
+        conflictingClaims.length === 0 ||
+        hasRetriedStaleReclamation
+      ) {
+        throw new ConflictError(
+          'SLOT_ALREADY_CLAIMED',
+          'One or more requested time segments are no longer available.',
+        );
+      }
+
+      const distinctStaleBookingIds = [
+        ...new Set(conflictingClaims.map((claim) => claim.bookingId.toString())),
+      ];
+      for (const staleBookingId of distinctStaleBookingIds) {
+        await expireSingleHold(staleBookingId, 'HOLD_EXPIRED', attemptNow);
+      }
+
+      hasRetriedStaleReclamation = true;
+    }
+  }
 }
